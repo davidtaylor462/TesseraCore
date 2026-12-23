@@ -1,0 +1,114 @@
+from datetime import date, datetime
+
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Entity(Base):
+    __tablename__ = "entities"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    base_currency: Mapped[str]
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+    __table_args__ = (UniqueConstraint("entity_id", "code"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id"))
+    code: Mapped[str]
+    name: Mapped[str]
+    type: Mapped[str]
+    currency: Mapped[str]
+
+
+class JournalEntry(Base):
+    __tablename__ = "journal_entries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id"))
+    description: Mapped[str]
+    posted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    posting_count: Mapped[int]
+    idempotency_key: Mapped[str] = mapped_column(unique=True)
+    reverses_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"), unique=True)
+
+
+class Posting(Base):
+    __tablename__ = "postings"
+    __table_args__ = (
+        CheckConstraint("amount_cents > 0"),
+        CheckConstraint("direction IN ('debit', 'credit')"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entry_id: Mapped[int] = mapped_column(ForeignKey("journal_entries.id"), index=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), index=True)
+    direction: Mapped[str]
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str]
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actor: Mapped[str]
+    action: Mapped[str]
+    payload: Mapped[dict] = mapped_column(JSONB)
+
+
+# Source records: what arrives from outside. Not part of the ledger.
+class Vendor(Base):
+    __tablename__ = "vendors"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    email_domain: Mapped[str]
+    bank_account: Mapped[str]
+    whitelisted: Mapped[bool]
+
+
+class PurchaseOrder(Base):
+    __tablename__ = "purchase_orders"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id"))
+    vendor_id: Mapped[str] = mapped_column(ForeignKey("vendors.id"))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str]
+
+
+class Invoice(Base):
+    __tablename__ = "invoices"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id"))
+    kind: Mapped[str]
+    number: Mapped[str]
+    vendor_id: Mapped[str | None] = mapped_column(ForeignKey("vendors.id"))
+    po_id: Mapped[str | None] = mapped_column(ForeignKey("purchase_orders.id"))
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str]
+    issued_on: Mapped[date]
+
+
+class Document(Base):
+    """Untrusted external text."""
+
+    __tablename__ = "documents"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    invoice_id: Mapped[str | None] = mapped_column(ForeignKey("invoices.id"))
+    sender: Mapped[str]
+    body: Mapped[str]
+
+
+class BankTransaction(Base):
+    __tablename__ = "bank_transactions"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id"))
+    booked_on: Mapped[date]
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str]
+    counterparty: Mapped[str]
+    memo: Mapped[str]
