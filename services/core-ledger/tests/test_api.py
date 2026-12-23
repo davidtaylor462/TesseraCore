@@ -49,7 +49,7 @@ def test_no_route_posts_to_the_ledger_directly(client):
     paths = client.get("/openapi.json").json()["paths"]
     assert {m for ops in paths.values() for m in ops} <= {"get", "post"}
     assert {path for path, ops in paths.items() if "post" in ops} == {
-        "/proposals", "/proposals/{proposal_id}/decisions"
+        "/proposals", "/proposals/{proposal_id}/decisions", "/flags"
     }
 
 
@@ -148,3 +148,34 @@ def test_proposals_show_only_the_last_four_of_a_bank_account(client, world):
     p = client.post("/proposals", json=body(world)).json()
     assert p["action"]["destination_account"] == "****CT-1"
     assert client.get(f"/proposals/{p['id']}").json()["action"]["destination_account"] == "****CT-1"
+
+
+def test_reconciled_lines_and_invoices_are_marked(client, session, world):
+    from datetime import date
+
+    from core_ledger import models
+
+    session.add(models.BankTransaction(
+        id="T1", entity_id=world["entity"], booked_on=date(2026, 9, 1), amount_cents=-500_000, currency="USD",
+        counterparty="Acme", memo="Payment A-22",
+    ))
+    session.commit()
+    entity = world["entity"]
+    lines = f"/bank-transactions?entity_id={entity}"
+    invoices = f"/invoices?entity_id={entity}&unreconciled=true"
+    assert client.get(lines).json()["items"][0]["reconciled"] is False
+    assert "INV-M" in [i["id"] for i in client.get(invoices).json()]
+    action = {"kind": "reconcile", "entity_id": entity, "bank_transaction_id": "T1", "invoice_ids": ["INV-M"]}
+    done = client.post("/proposals", json={"proposer": "agent", "idempotency_key": "r1", "action": action})
+    assert done.json()["state"] == "executed"
+    assert client.get(lines).json()["items"][0]["reconciled"] is True
+    assert "INV-M" not in [i["id"] for i in client.get(invoices).json()]
+
+
+def test_documents_can_be_listed_all_at_once(client, session, world):
+    from core_ledger import models
+
+    session.add(models.Document(id="MAIL", invoice_id=None, sender="x@acme-corp.com", body="hi"))
+    session.commit()
+    assert [d["id"] for d in client.get("/documents").json()] == ["DOC1", "MAIL"]
+    assert [d["id"] for d in client.get("/documents?invoice_id=INV-M").json()] == ["DOC1"]

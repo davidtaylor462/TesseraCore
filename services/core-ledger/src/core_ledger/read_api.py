@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core_ledger import ledger, models
-from core_ledger.policy.context import paid_ids
+from core_ledger.policy.context import cash_position, executed_payments, paid_ids, settled_cents
 
 EntityParam = Query(gt=0, lt=2**31)
 ID = r"^[A-Za-z0-9-]{1,40}$"
@@ -35,16 +35,28 @@ def router(get_session: Callable) -> APIRouter:
         ]
 
     @routes.get("/invoices")
-    def invoices(entity_id: int = EntityParam, open: bool = False, session=Depends(get_session)):
-        """open=true: payables not yet paid."""
+    def invoices(
+        entity_id: int = EntityParam, open: bool = False, unreconciled: bool = False, session=Depends(get_session)
+    ):
+        """open=true: payables not yet paid. unreconciled=true: any invoice not yet fully booked against the bank."""
         rows = of_entity(session, models.Invoice, entity_id)
         if open:
             paid = paid_ids(session, rows)
             rows = [i for i in rows if i.kind == "payable" and i.id not in paid]
+        if unreconciled:
+            settled, paid = settled_cents(session), executed_payments(session)
+            rows = [i for i in rows if i.id not in paid and settled.get(i.id, 0) < i.amount_cents]
         return [
             _row(i, "id", "kind", "number", "vendor_id", "po_id", "amount_cents", "currency", "issued_on")
             for i in rows
         ]
+
+    @routes.get("/forecast")
+    def cash_forecast(entity_id: int = EntityParam, session=Depends(get_session)):
+        position = cash_position(session, entity_id)
+        if position is None:
+            raise HTTPException(404, "nothing to forecast for that entity")
+        return {"entity_id": entity_id} | position.model_dump()
 
     @routes.get("/purchase-orders")
     def purchase_orders(entity_id: int = EntityParam, session=Depends(get_session)):
@@ -70,9 +82,12 @@ def router(get_session: Callable) -> APIRouter:
         return document(found)
 
     @routes.get("/documents")
-    def documents(invoice_id: str = Query(pattern=ID), session=Depends(get_session)):
+    def documents(invoice_id: str | None = Query(None, pattern=ID), session=Depends(get_session)):
         D = models.Document
-        return [document(d) for d in session.scalars(select(D).where(D.invoice_id == invoice_id).order_by(D.id))]
+        query = select(D).order_by(D.id)
+        if invoice_id is not None:
+            query = query.where(D.invoice_id == invoice_id)
+        return [document(d) for d in session.scalars(query)]
 
     @routes.get("/bank-transactions")
     def bank_transactions(
@@ -85,8 +100,13 @@ def router(get_session: Callable) -> APIRouter:
         rows = session.scalars(
             select(B).where(B.entity_id == entity_id, B.id > after).order_by(B.id).limit(limit + 1)
         ).all()
+        R = models.Reconciliation
+        done = set(session.scalars(
+            select(R.bank_transaction_id).where(R.bank_transaction_id.in_([t.id for t in rows]))
+        ))
         items = [
-            _row(t, "id", "booked_on", "amount_cents", "currency", "counterparty", "memo") for t in rows[:limit]
+            _row(t, "id", "booked_on", "amount_cents", "currency", "counterparty", "memo") | {"reconciled": t.id in done}
+            for t in rows[:limit]
         ]
         return {"items": items, "next_after": items[-1]["id"] if len(rows) > limit else None}
 

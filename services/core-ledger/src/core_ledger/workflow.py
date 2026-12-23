@@ -13,13 +13,16 @@ from sqlalchemy.orm import Session
 
 from core_ledger import models
 from core_ledger.ledger import write_entry
-from core_ledger.policy.actions import Action, PaymentAction, ProposalIn
+from core_ledger.policy import reconcile
+from core_ledger.policy.actions import Action, PaymentAction, ProposalIn, ReconcileAction
 from core_ledger.policy.context import load_context
-from core_ledger.policy.engine import Check, Decision, evaluate
+from core_ledger.policy.engine import evaluate
+from core_ledger.policy.facts import Check, Decision, PolicyContext
 from core_ledger.schemas import EntryIn, PostingIn
 
 ACTOR = "workflow"
 ATTEMPTS = 3
+GATE_LOCK = 0x7E55E7A  # advisory lock: one judgement-and-posting at a time
 
 
 class WorkflowError(Exception):
@@ -71,7 +74,9 @@ def _rejecting(decision: Decision, rule: str, detail: str) -> Decision:
     return decision.model_copy(update={"outcome": "rejected", "checks": checks})
 
 
-def _lines(session: Session, action: Action) -> list[PostingIn] | None:
+def _lines(session: Session, action: Action, context: PolicyContext) -> list[PostingIn] | None:
+    if isinstance(action, ReconcileAction):
+        return reconcile.lines(action, context)
     if not isinstance(action, PaymentAction):
         return action.postings
     ids = {}
@@ -89,21 +94,32 @@ def _lines(session: Session, action: Action) -> list[PostingIn] | None:
     ]
 
 
-def _judge(session: Session, proposal: models.Proposal) -> tuple[Decision, Action, dict]:
+def _judge(session: Session, proposal: models.Proposal) -> tuple[Decision, Action, dict, PolicyContext]:
     """Runs the gate on the facts as they are now."""
     action = TypeAdapter(Action).validate_python(proposal.action)
-    decision = evaluate(action, load_context(session, action))
+    context = load_context(session, action, proposal.evidence_ids)
+    decision = evaluate(action, context)
     evidence = _evidence(session, proposal.evidence_ids)
     if missing := [id for id, digest in evidence.items() if digest is None]:
         decision = _rejecting(decision, "known_evidence", f"{len(missing)} unknown evidence ids")
-    if decision.outcome != "rejected" and _lines(session, action) is None:
+    if decision.outcome != "rejected" and _lines(session, action, context) is None:
         decision = _rejecting(decision, "valid_accounts", "no cash or payable account in this currency")
-    return decision, action, evidence
+    return decision, action, evidence, context
+
+
+def _describe(action: Action) -> str:
+    if isinstance(action, PaymentAction):
+        return f"Payment of {action.invoice_id}"
+    if isinstance(action, ReconcileAction):
+        return f"Bank line {action.bank_transaction_id}"
+    return action.description
 
 
 def _advance(session: Session, proposal: models.Proposal, event: str, **details) -> None:
     """Re-judges, executes if enough distinct people have approved, and writes the audit row."""
-    decision, action, evidence = _judge(session, proposal)
+    # Held to the end of the transaction, so nothing can change between judging and posting.
+    session.execute(select(func.pg_advisory_xact_lock(GATE_LOCK)))
+    decision, action, evidence, context = _judge(session, proposal)
     approvals = session.scalar(
         select(func.count()).select_from(models.Approval).where(
             models.Approval.proposal_id == proposal.id, models.Approval.verdict == "approve"
@@ -114,15 +130,22 @@ def _advance(session: Session, proposal: models.Proposal, event: str, **details)
     if decision.outcome == "rejected":
         proposal.state = "rejected"
     elif approvals >= decision.required_approvals:
-        description = (
-            f"Payment of {action.invoice_id}" if isinstance(action, PaymentAction) else action.description
-        )
         entry = EntryIn(
-            entity_id=action.entity_id, description=description, idempotency_key=f"action:{proposal.id}",
-            postings=_lines(session, action),
+            entity_id=action.entity_id, description=_describe(action), idempotency_key=f"action:{proposal.id}",
+            postings=_lines(session, action, context),
         )
         proposal.entry_id = write_entry(session, entry, ACTOR).id
         proposal.state = "executed"
+        if isinstance(action, ReconcileAction):
+            line = action.bank_transaction_id
+            session.add(models.Reconciliation(
+                bank_transaction_id=line, proposal_id=proposal.id,
+                counter_transaction_id=action.counter_transaction_id,
+            ))
+            session.add_all(
+                models.Settlement(invoice_id=id, bank_transaction_id=line, amount_cents=cents)
+                for id, cents in reconcile.settlements(action, context)
+            )
     _audit(session, proposal, event, evidence=evidence, **details)
 
 

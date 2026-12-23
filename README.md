@@ -2,7 +2,7 @@
 
 Treasury, reconciliation and a deterministic financial control plane. Local demo: no real money or bank connections.
 
-Phases 1 and 2 are built: an immutable double-entry ledger, messy synthetic data, a deterministic policy gate and two MCP servers.
+Phases 1 to 3 are built: an immutable double-entry ledger, messy synthetic data, a deterministic policy gate, two MCP servers and four Claude agents. The agents have only been tested against a scripted stand-in; no live run has been made yet.
 
 Needs Docker, [uv](https://docs.astral.sh/uv/), Node 20.19+ or 22.12+, and make.
 
@@ -33,9 +33,23 @@ curl -s localhost:8000/proposals/1/decisions -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"verdict": "approve", "action_hash": "..."}'
 ```
 
+## Booking the bank feed, flags and sweeps
+
+A `reconcile` proposal names a bank line and what it settles; code builds the entry. The money has already moved, so an exact match is booked at once whatever its size; a difference waits for one person, as does an intercompany line when another line could claim the same other side (each line is the other side of one booking at most). A document the model will not read is flagged in code, so its bills are held. Anyone may raise a flag (`POST /flags`), which only makes the rules stricter and cannot be removed. A journal into short-term investments is capped by a 13-week forecast (`GET /forecast?entity_id=1`) that keeps at least 1,000,000.00, and needs two approvers.
+
+## Agents
+
+```bash
+ant auth login     # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+make agents        # with `make up` running; spends API credit, stops at $10
+make score         # which planted problems were flagged
+```
+
+Sanitizer (one request per document, no tools), then sentinel, reconciliation and treasury. They use `claude-opus-5-6` with server-side fallback. Claude's code runs in Anthropic's sandbox and reaches the ledger only through tools this machine runs, so record data leaves the machine and may be kept for up to 30 days. Each run writes its transcript and report to `data/runs/`.
+
 ## MCP servers
 
-`.mcp.json` registers `bank-feed-mcp` (bank lines, payouts) and `erp-ledger-mcp` (accounts, invoices, documents, proposals) for Claude Code started in this folder, once `make mcp` has installed them and `make up` is running. They can propose but not approve.
+`.mcp.json` registers `bank-feed-mcp` (bank lines, payouts) and `erp-ledger-mcp` (accounts, invoices, documents, proposals, flags, forecast) for Claude Code started in this folder, once `make mcp` has installed them and `make up` is running. They can propose but not approve.
 
 ## Keep away from agents
 

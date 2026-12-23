@@ -8,11 +8,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from core_ledger import ledger, models, read_api, workflow
 from core_ledger.approvers import load_approvers
 from core_ledger.db import DEFAULT_URL, session_factory
-from core_ledger.policy.actions import ProposalIn
+from core_ledger.policy.actions import FlagIn, ProposalIn
 
 STATUS = {
     workflow.ProposalNotFound: 404,
@@ -46,6 +47,13 @@ def _proposal(session, p: models.Proposal) -> dict:
     return shown | {
         "approvals": [{"approver": a.approver, "verdict": a.verdict, "comment": a.comment} for a in approvals]
     }
+
+
+FLAGGABLE = (models.Invoice, models.Vendor, models.Document, models.BankTransaction)
+
+
+def _flag(f: models.Flag) -> dict:
+    return {field: getattr(f, field) for field in ("id", "record_id", "kind", "raised_by", "note", "at")}
 
 
 def create_app(url: str, approvers: dict[str, str]) -> FastAPI:
@@ -110,6 +118,29 @@ def create_app(url: str, approvers: dict[str, str]) -> FastAPI:
                session=Depends(get_session)):
         done = workflow.decide(session, proposal_id, name, body.verdict, body.action_hash, body.comment)
         return _proposal(session, done)
+
+    @app.post("/flags")
+    def raise_flag(data: FlagIn, response: Response, session=Depends(get_session)):
+        """Anyone on this machine may warn. There is deliberately no route that takes a warning back."""
+        if not any(session.get(model, data.record_id) for model in FLAGGABLE):
+            raise HTTPException(404, "no record with that id")
+        F = models.Flag
+        same = select(F).where(F.record_id == data.record_id, F.kind == data.kind)
+        if found := session.scalar(same):
+            return _flag(found)
+        flag = F(**data.model_dump())
+        session.add(flag)
+        try:
+            session.commit()
+        except IntegrityError:  # someone else raised it just now
+            session.rollback()
+            return _flag(session.scalar(same))
+        response.status_code = 201
+        return _flag(flag)
+
+    @app.get("/flags")
+    def flags(session=Depends(get_session)):
+        return [_flag(f) for f in session.scalars(select(models.Flag).order_by(models.Flag.id))]
 
     @app.get("/accounts/{account_id}/balance")
     def balance(account_id: int = Path(gt=0, lt=2**31), session=Depends(get_session)):

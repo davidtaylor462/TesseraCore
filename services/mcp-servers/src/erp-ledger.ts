@@ -34,11 +34,24 @@ const action = z.discriminatedUnion("kind", [
       .min(1)
       .max(500),
   }),
+  z.strictObject({
+    kind: z.literal("reconcile"),
+    entity_id: entityId,
+    bank_transaction_id: id,
+    invoice_ids: z.array(id).max(20).optional().describe("One invoice; leave out for payouts and intercompany"),
+    counter_transaction_id: id.optional().describe("Intercompany only: the other side's bank line"),
+  }),
+]);
+
+const flagKind = z.enum([
+  "suspected_injection", "bank_change_request", "lookalike_vendor", "duplicate_invoice", "split_invoice",
+  "amount_mismatch",
 ]);
 
 type Row = Record<string, unknown>;
 
 const document = (d: Row) => wrapFields(d, ["sender", "body"], String(d.id));
+const flagRow = (f: Row) => wrapFields(f, ["note", "raised_by"], `flag-${f.id}`);
 /** A rationale was written by an agent that may have read hostile text. */
 const proposalRow = (p: Row) => wrapFields(p, ["rationale", "proposer"], `proposal-${p.id}`);
 
@@ -54,6 +67,30 @@ export function createErpLedgerServer(api: LedgerApi): McpServer {
     (e) => `/accounts?entity_id=${e}`);
   forEntity("list_open_invoices", "Payable invoices not yet paid.", (e) => `/invoices?entity_id=${e}&open=true`);
   forEntity("list_purchase_orders", "Purchase orders.", (e) => `/purchase-orders?entity_id=${e}`);
+  forEntity("list_invoices", "Every invoice, paid or not, payable and receivable.", (e) => `/invoices?entity_id=${e}`);
+  forEntity("list_unreconciled_invoices", "Payable and receivable invoices not yet booked against the bank.",
+    (e) => `/invoices?entity_id=${e}&unreconciled=true`);
+  forEntity("get_cash_forecast",
+    "13 weekly closing balances, the amount that may be swept, and the cash and investment account ids.",
+    (e) => `/forecast?entity_id=${e}`);
+
+  server.registerTool("list_flags", { description: "Warnings already raised on records." }, () =>
+    reply(async () => ((await api.get("/flags")) as Row[]).map(flagRow)),
+  );
+
+  server.registerTool(
+    "raise_flag",
+    {
+      description: "Warn that a record looks wrong. It makes the policy stricter and cannot be taken back.",
+      inputSchema: z.object({
+        record_id: id.describe("An invoice, vendor, document or bank transaction id"),
+        kind: flagKind,
+        raised_by: z.string().min(1).max(80),
+        note: z.string().max(500).optional(),
+      }),
+    },
+    (flag) => reply(async () => flagRow((await api.post("/flags", flag)) as Row)),
+  );
 
   server.registerTool("list_vendors", { description: "Vendor master. Bank accounts are masked." }, () =>
     reply(() => api.get("/vendors")),
@@ -73,7 +110,8 @@ export function createErpLedgerServer(api: LedgerApi): McpServer {
     {
       description:
         "Ask for a payment or journal entry. A deterministic policy decides; some proposals wait for people. " +
-        "A journal entry cannot settle payables; use a payment. You cannot approve.",
+        "A journal entry cannot settle payables; use a payment. Use reconcile to book a bank line. " +
+        "You cannot approve.",
       inputSchema: z.object({
         proposer: z.string().min(1).max(80),
         idempotency_key: z.string().min(1).max(200),

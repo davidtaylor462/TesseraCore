@@ -124,6 +124,37 @@ class Payout(Base):
     chargeback_cents: Mapped[list] = mapped_column(JSONB)
 
 
+class Reconciliation(Base):
+    """A bank line that has been booked. The primary key makes it happen once."""
+
+    __tablename__ = "reconciliations"
+    bank_transaction_id: Mapped[str] = mapped_column(ForeignKey("bank_transactions.id"), primary_key=True)
+    proposal_id: Mapped[int] = mapped_column(ForeignKey("proposals.id"))
+    counter_transaction_id: Mapped[str | None] = mapped_column(ForeignKey("bank_transactions.id"), unique=True)
+
+
+class Settlement(Base):
+    """How much of an invoice a bank line settled, in the invoice's currency."""
+
+    __tablename__ = "settlements"
+    invoice_id: Mapped[str] = mapped_column(ForeignKey("invoices.id"), primary_key=True)
+    bank_transaction_id: Mapped[str] = mapped_column(ForeignKey("bank_transactions.id"), primary_key=True)
+    amount_cents: Mapped[int] = mapped_column(BigInteger)
+
+
+class Flag(Base):
+    """An agent's warning about a record. It can only tighten the gate, and it is never removed."""
+
+    __tablename__ = "flags"
+    __table_args__ = (UniqueConstraint("record_id", "kind"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    record_id: Mapped[str]  # an invoice, vendor, document or bank line
+    kind: Mapped[str]
+    raised_by: Mapped[str]
+    note: Mapped[str]
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Proposal(Base):
     """What was asked (never changes) and where it has got to."""
 

@@ -36,15 +36,16 @@ The gate must block unauthorized payments even if an agent is fooled.
 
 ## Approaches
 The pasted blueprint fixed the architecture, so the choice was how much of it to build at once.
-- **Local demo, core first (chosen):** Python, FastAPI, Postgres, Next.js. Temporal arrives in
-  Phase 3. Slack, pgvector learning and tool search wait until the core works.
+- **Local demo, core first (chosen):** Python, FastAPI, Postgres, Next.js. Slack, pgvector
+  learning and tool search wait until the core works. Temporal was dropped when Phase 3 was planned:
+  a pending proposal already waits in Postgres with no process running.
 - **Whole listed stack from day one:** closer to the blueprint, much more setup before anything runs.
 - **Sellable product:** adds login, tenant separation and security work to the first phase.
 
 ## Phases
 1. Immutable ledger and synthetic data.
 2. Policy gate and MCP servers.
-3. Agents, Python sandbox and Temporal.
+3. Agents and Python sandbox.
 4. Control room UI.
 
 Each phase gets its own plan.

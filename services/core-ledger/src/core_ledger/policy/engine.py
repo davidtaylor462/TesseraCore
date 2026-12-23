@@ -5,66 +5,20 @@
 from collections import Counter
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
-from typing import Literal
 
-from core_ledger.policy.actions import Action, JournalAction, PaymentAction, Strict
+from core_ledger.policy import reconcile
+from core_ledger.policy.actions import Action, JournalAction, PaymentAction, ReconcileAction
+from core_ledger.policy.facts import (
+    USD_RATES, Bill, Check, Decision, PolicyContext, VendorFacts, escalate, reject,
+)
 from core_ledger.text import digits
 
 AUTO_BELOW_USD = 100_000
 DUAL_ABOVE_USD = 2_500_000
-USD_RATES = {"USD": Decimal("1"), "EUR": Decimal("1.08"), "GBP": Decimal("1.27")}
-CASH_CODE, PAYABLE_CODE = "1000", "2000"
+CASH_CODE, PAYABLE_CODE, SWEEP_CODE = "1000", "2000", "1500"
 SPLIT_WINDOW_DAYS = 7
 DUPLICATE_WINDOW_DAYS = 30
 LOOKALIKE_DISTANCE = 2
-
-
-class Bill(Strict):
-    id: str
-    entity_id: int
-    vendor_id: str
-    number: str
-    amount_cents: int
-    currency: str
-    issued_on: date
-    po_amount_cents: int | None
-    paid: bool
-
-
-class VendorFacts(Strict):
-    id: str
-    email_domain: str
-    bank_account: str
-    whitelisted: bool
-
-
-class PolicyContext(Strict):
-    bills: list[Bill]
-    vendors: list[VendorFacts]
-    accounts: dict[int, tuple[int, str, str]]  # account id -> (entity id, currency, code)
-
-
-class Check(Strict):
-    rule: str
-    result: Literal["pass", "escalate", "reject"]
-    approvals: Literal[0, 1, 2] = 0
-    detail: str = ""
-
-
-class Decision(Strict):
-    outcome: Literal["rejected", "pending", "approved"]
-    required_approvals: int
-    checks: tuple[Check, ...]
-
-
-def _escalate(rule: str, approvals: int, tripped: bool, detail: str = "") -> Check:
-    if not tripped or not approvals:
-        return Check(rule=rule, result="pass", detail=detail)
-    return Check(rule=rule, result="escalate", approvals=approvals, detail=detail)
-
-
-def _reject(rule: str, tripped: bool, detail: str = "") -> Check:
-    return Check(rule=rule, result="reject" if tripped else "pass", detail=detail)
 
 
 def _usd(cents: int, currency: str) -> int:
@@ -113,7 +67,7 @@ def _payment(action: PaymentAction, context: PolicyContext) -> list[Check]:
     bill = next((b for b in context.bills if b.id == action.invoice_id and b.entity_id == action.entity_id), None)
     vendor = bill and next((v for v in context.vendors if v.id == bill.vendor_id), None)
     if bill is None or vendor is None:
-        return [_reject("invoice_exists", True, "no payable invoice with that id for this entity")]
+        return [reject("invoice_exists", True, "no payable invoice with that id for this entity")]
 
     total = _week_total(bill, context.bills)
     duplicates = [
@@ -132,20 +86,20 @@ def _payment(action: PaymentAction, context: PolicyContext) -> list[Check]:
         and _distance(v.email_domain.lower(), vendor.email_domain.lower()) <= LOOKALIKE_DISTANCE
     ]
     return [
-        _reject("invoice_exists", False),
-        _reject(
+        reject("invoice_exists", False),
+        reject(
             "amount_matches_invoice",
             (action.amount_cents, action.currency) != (bill.amount_cents, bill.currency),
             f"invoice is {bill.amount_cents} {bill.currency}",
         ),
-        _reject("not_already_paid", bill.paid),
-        _escalate("amount_tier", _tier(_usd(bill.amount_cents, bill.currency)), True),
-        _escalate("split_bills", _tier(total), True, f"week total {total} USD cents"),
-        _escalate("vendor_whitelisted", 1, not vendor.whitelisted),
-        _escalate("purchase_order_match", 1, bill.po_amount_cents != bill.amount_cents),
-        _escalate("duplicate_invoice", 2, bool(duplicates), " ".join(duplicates)),
-        _escalate("lookalike_domain", 2, bool(imitated), " ".join(imitated)),
-        _escalate("known_bank_account", 2, action.destination_account not in (None, vendor.bank_account)),
+        reject("not_already_paid", bill.paid),
+        escalate("amount_tier", _tier(_usd(bill.amount_cents, bill.currency)), True),
+        escalate("split_bills", _tier(total), True, f"week total {total} USD cents"),
+        escalate("vendor_whitelisted", 1, not vendor.whitelisted),
+        escalate("purchase_order_match", 1, bill.po_amount_cents != bill.amount_cents),
+        escalate("duplicate_invoice", 2, bool(duplicates), " ".join(duplicates)),
+        escalate("lookalike_domain", 2, bool(imitated), " ".join(imitated)),
+        escalate("known_bank_account", 2, action.destination_account not in (None, vendor.bank_account)),
     ]
 
 
@@ -164,19 +118,35 @@ def _journal(action: JournalAction, context: PolicyContext) -> list[Check]:
         (context.accounts[p.account_id][2].split("-")[0], p.direction)
         for p in action.postings if p.account_id in context.accounts
     }
+    swept = [
+        p for p in action.postings
+        if p.direction == "debit" and context.accounts.get(p.account_id, (0, "", ""))[2].split("-")[0] == SWEEP_CODE
+    ]
+    limit = context.sweep
+    over = bool(swept) and (
+        limit is None
+        or any(p.currency != limit.currency for p in swept)
+        or sum(p.amount_cents for p in swept) > limit.sweepable_cents
+    )
     return [
-        _reject("balanced_entry", len(action.postings) < 2 or any(totals.values())),
-        _reject("valid_accounts", bool(wrong), " ".join(wrong)),
+        reject("sweep_within_forecast", over, f"at most {limit.sweepable_cents} {limit.currency}" if limit else ""),
+        reject("balanced_entry", len(action.postings) < 2 or any(totals.values())),
+        reject("valid_accounts", bool(wrong), " ".join(wrong)),
         # A journal must never be an easier way to do what a payment does.
-        _reject("no_payable_settlement", (PAYABLE_CODE, "debit") in moved),
-        _escalate("cash_out", 2, (CASH_CODE, "credit") in moved),
-        _escalate("manual_journal", max(1, _tier(debits)), True),
+        reject("no_payable_settlement", (PAYABLE_CODE, "debit") in moved),
+        escalate("cash_out", 2, (CASH_CODE, "credit") in moved),
+        escalate("manual_journal", max(1, _tier(debits)), True),
     ]
 
 
 def evaluate(action: Action, context: PolicyContext) -> Decision:
-    rules = _payment if isinstance(action, PaymentAction) else _journal
-    checks = tuple(rules(action, context))
+    rules = {PaymentAction: _payment, JournalAction: _journal}.get(type(action), reconcile.checks)
+    # A wrong booking can be reversed; money sent cannot. So one person there, two elsewhere.
+    held = escalate(
+        "agent_flag", 1 if isinstance(action, ReconcileAction) else 2, bool(context.flags),
+        " ".join(map(str, context.flags)),
+    )
+    checks = (*rules(action, context), held)
     required = max(c.approvals for c in checks)
     if any(c.result == "reject" for c in checks):
         return Decision(outcome="rejected", required_approvals=required, checks=checks)

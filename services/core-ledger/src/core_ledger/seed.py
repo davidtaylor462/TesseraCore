@@ -20,6 +20,9 @@ DEFAULT_KEY_PATH = Path(__file__).resolve().parents[4] / "data" / "answer_key.js
 ACCOUNTS = {
     "cash": ("1000", "Cash", "asset"),
     "receivable": ("1100", "Accounts receivable", "asset"),
+    "intercompany": ("1300", "Intercompany", "asset"),
+    "investment": ("1500", "Short-term investments", "asset"),
+    "fx": ("1900", "FX clearing", "asset"),
     "payable": ("2000", "Accounts payable", "liability"),
     "equity": ("3000", "Opening equity", "equity"),
     "revenue": ("4000", "Revenue", "revenue"),
@@ -85,6 +88,7 @@ def seed(session: Session, dataset: Dataset, answer_key_path: Path) -> None:
         )
 
     for record in dataset.entities:
+        account(entity_ids[record.id], "investment", record.base_currency)  # where a cash sweep goes
         post(entity_ids[record.id], "Opening balance", f"seed:opening:{record.id}",
              "cash", "equity", OPENING_CENTS, record.base_currency)
 
@@ -110,9 +114,12 @@ def seed(session: Session, dataset: Dataset, answer_key_path: Path) -> None:
     insert_missing(models.BankTransaction, dataset.bank_transactions)
     insert_missing(models.Payout, dataset.payouts)
 
-    for invoice in dataset.invoices:
-        if invoice.kind == "payable":
-            account(entity_ids[invoice.entity_id], "cash", invoice.money.currency)  # to pay it from
+    # Everything booking a bank line may need, in every currency the entity deals in.
+    used = {(t.entity_id, t.currency) for t in dataset.bank_transactions}
+    used |= {(i.entity_id, i.money.currency) for i in dataset.invoices}
+    for entity, currency in sorted(used):
+        for role in ("cash", "receivable", "intercompany", "fx", "payable", "expense"):
+            account(entity_ids[entity], role, currency)
 
     for invoice in dataset.invoices:
         debit, credit = ("expense", "payable") if invoice.kind == "payable" else ("receivable", "revenue")

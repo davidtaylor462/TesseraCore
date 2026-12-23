@@ -39,7 +39,30 @@ class JournalAction(Strict):
     postings: list[PostingIn] = Field(min_length=1, max_length=500)
 
 
-Action = Annotated[PaymentAction | JournalAction, Field(discriminator="kind")]
+class ReconcileAction(Strict):
+    """Book a bank line that already happened. It names records; it carries no amounts."""
+
+    kind: Literal["reconcile"]
+    entity_id: EntityId
+    bank_transaction_id: _text(40)
+    invoice_ids: list[_text(40)] = Field(default_factory=list, max_length=20)
+    counter_transaction_id: _text(40) | None = None
+
+
+Action = Annotated[PaymentAction | JournalAction | ReconcileAction, Field(discriminator="kind")]
+
+
+FlagKind = Literal[
+    "suspected_injection", "bank_change_request", "lookalike_vendor", "duplicate_invoice", "split_invoice",
+    "amount_mismatch",
+]
+
+
+class FlagIn(Strict):
+    record_id: _text(40)
+    kind: FlagKind
+    raised_by: _text(80)  # self-declared, never trusted
+    note: Annotated[str, StringConstraints(max_length=500, pattern=r"^[^\x00]*$")] = ""  # for people; never read by rules
 
 
 class ProposalIn(Strict):
