@@ -1,27 +1,54 @@
-"""Ledger HTTP API. No login yet and no policy gate (Phase 2): serve on 127.0.0.1 only."""
+"""Ledger HTTP API. Nothing here posts to the ledger except through a proposal. Serve on 127.0.0.1 only."""
+import hmac
 from contextlib import asynccontextmanager
+from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 
-from core_ledger import ledger
+from core_ledger import ledger, models, read_api, workflow
+from core_ledger.approvers import load_approvers
 from core_ledger.db import DEFAULT_URL, session_factory
-from core_ledger.models import Account, JournalEntry
-from core_ledger.schemas import EntryIn, ReverseIn
+from core_ledger.policy.actions import ProposalIn
 
-ACTOR = "api"
 STATUS = {
-    ledger.EntryNotFound: 404,
-    ledger.IdempotencyConflict: 409,
-    ledger.AlreadyReversed: 409,
-    ledger.InvalidEntry: 422,
+    workflow.ProposalNotFound: 404,
+    workflow.NotPending: 409,
+    workflow.HashMismatch: 409,
+    workflow.AlreadyDecided: 409,
+    workflow.IdempotencyConflict: 409,
 }
+ProposalId = Path(gt=0, lt=2**31)
 
 
-def _out(entry: JournalEntry) -> dict:
-    return {"id": entry.id, "entity_id": entry.entity_id, "reverses_id": entry.reverses_id}
+class DecisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    verdict: Literal["approve", "decline"]
+    action_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    comment: str = Field("", max_length=2000, pattern=r"^[^\x00]*$")
 
 
-def create_app(url: str) -> FastAPI:
+def _proposal(session, p: models.Proposal) -> dict:
+    A = models.Approval
+    approvals = session.scalars(select(A).where(A.proposal_id == p.id).order_by(A.id))
+    fields = (
+        "id", "proposer", "rationale", "evidence_ids", "action", "action_hash", "state",
+        "required_approvals", "checks", "entry_id", "created_at",
+    )
+    shown = {f: getattr(p, f) for f in fields}
+    if account := shown["action"].get("destination_account"):
+        # Agents read proposals too, and only ever see the last four digits of an account.
+        shown["action"] = shown["action"] | {"destination_account": "****" + account[-4:]}
+    return shown | {
+        "approvals": [{"approver": a.approver, "verdict": a.verdict, "comment": a.comment} for a in approvals]
+    }
+
+
+def create_app(url: str, approvers: dict[str, str]) -> FastAPI:
     make = session_factory(url)
 
     @asynccontextmanager
@@ -35,25 +62,58 @@ def create_app(url: str) -> FastAPI:
         with make() as session:
             yield session
 
-    def write(response: Response, record, *args) -> dict:
-        try:
-            entry, created = record(*args, ACTOR)
-        except ledger.LedgerError as error:
-            raise HTTPException(STATUS[type(error)], f"{type(error).__name__}: {error}") from error
+    def approver(authorization: str = Header("")) -> str:
+        """The name comes from the token, never from the request body."""
+        scheme, _, token = authorization.partition(" ")
+        if scheme == "Bearer":
+            for name, expected in approvers.items():
+                if hmac.compare_digest(token.encode(), expected.encode()):
+                    return name
+        raise HTTPException(401, "a valid approver token is required")
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_request: Request, error: RequestValidationError):
+        # Without the input: echoing a NaN back cannot be encoded and would turn this into a 500.
+        detail = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in error.errors()]
+        return JSONResponse({"detail": detail}, status_code=422)
+
+    @app.exception_handler(workflow.WorkflowError)
+    async def refused(_request: Request, error: workflow.WorkflowError):
+        return JSONResponse({"detail": f"{type(error).__name__}: {error}"}, status_code=STATUS[type(error)])
+
+    @app.post("/proposals")
+    def propose(data: ProposalIn, response: Response, session=Depends(get_session)):
+        proposal, created = workflow.record_submission(session, data)
         response.status_code = 201 if created else 200
-        return _out(entry)
+        return _proposal(session, proposal)
 
-    @app.post("/journal-entries")
-    def post_entry(entry: EntryIn, response: Response, session=Depends(get_session)):
-        return write(response, ledger.record_entry, session, entry)
+    @app.get("/proposals")
+    def proposals(
+        state: Literal["pending", "executed", "declined", "rejected"] | None = None,
+        limit: int = Query(200, ge=1, le=500),
+        session=Depends(get_session),
+    ):
+        query = select(models.Proposal).order_by(models.Proposal.id.desc()).limit(limit)
+        if state:
+            query = query.where(models.Proposal.state == state)
+        return [_proposal(session, p) for p in session.scalars(query)]
 
-    @app.post("/journal-entries/{entry_id}/reverse")
-    def reverse(body: ReverseIn, response: Response, entry_id: int = Path(gt=0, lt=2**31), session=Depends(get_session)):
-        return write(response, ledger.record_reversal, session, entry_id, body.idempotency_key)
+    @app.get("/proposals/{proposal_id}")
+    def proposal(proposal_id: int = ProposalId, session=Depends(get_session)):
+        found = session.get(models.Proposal, proposal_id)
+        if found is None:
+            raise HTTPException(404, "proposal not found")
+        return _proposal(session, found)
+
+    @app.post("/proposals/{proposal_id}/decisions")
+    def decide(body: DecisionIn, proposal_id: int = ProposalId, name: str = Depends(approver),
+               session=Depends(get_session)):
+        done = workflow.decide(session, proposal_id, name, body.verdict, body.action_hash, body.comment)
+        return _proposal(session, done)
 
     @app.get("/accounts/{account_id}/balance")
     def balance(account_id: int = Path(gt=0, lt=2**31), session=Depends(get_session)):
-        account = session.get(Account, account_id)
+        account = session.get(models.Account, account_id)
         if account is None:
             raise HTTPException(404, "account not found")
         return {
@@ -62,9 +122,10 @@ def create_app(url: str) -> FastAPI:
             "currency": account.currency,
         }
 
+    app.include_router(read_api.router(get_session))
     return app
 
 
 def app() -> FastAPI:
     """uvicorn factory: `uvicorn core_ledger.api:app --factory`."""
-    return create_app(DEFAULT_URL)
+    return create_app(DEFAULT_URL, load_approvers())

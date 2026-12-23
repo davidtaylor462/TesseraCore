@@ -21,3 +21,9 @@ def test_app_role_cannot_weaken_or_change_the_ledger(session, books, statement):
     assert session.scalar(text("SELECT current_user")) == "tessera_app"
     with pytest.raises(DBAPIError, match="permission denied|must be owner"):
         session.execute(text(statement))
+
+
+@pytest.mark.parametrize("table", ["vendors", "purchase_orders", "invoices", "documents", "bank_transactions", "payouts"])
+def test_app_role_cannot_update_source_records(session, table):
+    with pytest.raises(DBAPIError, match="permission denied"):
+        session.execute(text(f"UPDATE {table} SET {'fee_cents = 0' if table == 'payouts' else 'id = id'}"))

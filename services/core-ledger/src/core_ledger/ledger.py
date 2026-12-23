@@ -46,7 +46,7 @@ def _rejected_by_database(error: DBAPIError) -> bool:
 
 
 def _insert(session: Session, entry: JournalEntry, postings: list[PostingIn], actor: str, action: str) -> None:
-    """Writes the entry, its postings and the audit row in one transaction."""
+    """Stages the entry, its postings and the audit row. The caller commits."""
     session.add(entry)
     session.flush()
     session.add_all(Posting(entry_id=entry.id, **p.model_dump()) for p in postings)
@@ -62,7 +62,19 @@ def _insert(session: Session, entry: JournalEntry, postings: list[PostingIn], ac
             },
         )
     )
-    session.commit()
+    session.flush()
+
+
+def write_entry(session: Session, data: EntryIn, actor: str) -> JournalEntry:
+    """Posts inside the caller's transaction."""
+    entry = JournalEntry(
+        entity_id=data.entity_id,
+        description=data.description,
+        posting_count=len(data.postings),
+        idempotency_key=data.idempotency_key,
+    )
+    _insert(session, entry, data.postings, actor, "post_entry")
+    return entry
 
 
 def record_entry(session: Session, data: EntryIn, actor: str) -> tuple[JournalEntry, bool]:
@@ -81,14 +93,9 @@ def record_entry(session: Session, data: EntryIn, actor: str) -> tuple[JournalEn
 
     if found := _by_key(session, data.idempotency_key):
         return replay(found)
-    entry = JournalEntry(
-        entity_id=data.entity_id,
-        description=data.description,
-        posting_count=len(data.postings),
-        idempotency_key=data.idempotency_key,
-    )
     try:
-        _insert(session, entry, data.postings, actor, "post_entry")
+        entry = write_entry(session, data, actor)
+        session.commit()
     except DBAPIError as error:
         session.rollback()
         if found := _by_key(session, data.idempotency_key):  # lost a race with a retry
@@ -126,6 +133,7 @@ def record_reversal(session: Session, entry_id: int, idempotency_key: str, actor
     )
     try:
         _insert(session, reversal, postings, actor, "reverse_entry")
+        session.commit()
     except DBAPIError:
         session.rollback()
         if result := existing():

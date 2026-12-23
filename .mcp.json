@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "bank-feed-mcp": {
+      "command": "services/mcp-servers/node_modules/.bin/tsx",
+      "args": ["services/mcp-servers/src/bank-feed.ts"]
+    },
+    "erp-ledger-mcp": {
+      "command": "services/mcp-servers/node_modules/.bin/tsx",
+      "args": ["services/mcp-servers/src/erp-ledger.ts"]
+    }
+  }
+}

@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core_ledger import models
+from core_ledger.approvers import DEFAULT_PATH as APPROVERS_PATH, ensure_approvers
 from core_ledger.db import DEFAULT_URL, session_factory
 from core_ledger.ledger import post_entry
 from core_ledger.schemas import EntryIn, PostingIn
@@ -87,21 +88,31 @@ def seed(session: Session, dataset: Dataset, answer_key_path: Path) -> None:
         post(entity_ids[record.id], "Opening balance", f"seed:opening:{record.id}",
              "cash", "equity", OPENING_CENTS, record.base_currency)
 
-    def merge(model, records):
+    def insert_missing(model, records):
+        """Never overwrites: what is already stored may have been changed on purpose."""
+        key = model.__mapper__.primary_key[0]
+        stored = set(session.scalars(select(key)))
         for record in records:
+            if getattr(record, key.name) in stored:
+                continue
             data = record.model_dump(exclude={"money"})
             if "entity_id" in data:
                 data["entity_id"] = entity_ids[data["entity_id"]]
             if money := getattr(record, "money", None):
                 data |= money.model_dump()
-            session.merge(model(**data))
+            session.add(model(**data))
         session.commit()  # parents before children: these models declare no relationships
 
-    merge(models.Vendor, dataset.vendors)
-    merge(models.PurchaseOrder, dataset.purchase_orders)
-    merge(models.Invoice, dataset.invoices)
-    merge(models.Document, dataset.documents)
-    merge(models.BankTransaction, dataset.bank_transactions)
+    insert_missing(models.Vendor, dataset.vendors)
+    insert_missing(models.PurchaseOrder, dataset.purchase_orders)
+    insert_missing(models.Invoice, dataset.invoices)
+    insert_missing(models.Document, dataset.documents)
+    insert_missing(models.BankTransaction, dataset.bank_transactions)
+    insert_missing(models.Payout, dataset.payouts)
+
+    for invoice in dataset.invoices:
+        if invoice.kind == "payable":
+            account(entity_ids[invoice.entity_id], "cash", invoice.money.currency)  # to pay it from
 
     for invoice in dataset.invoices:
         debit, credit = ("expense", "payable") if invoice.kind == "payable" else ("receivable", "revenue")
@@ -116,4 +127,6 @@ if __name__ == "__main__":
     make = session_factory(DEFAULT_URL)
     with make() as session:
         seed(session, generate(), DEFAULT_KEY_PATH)
+    ensure_approvers()
     print(f"Seeded. Answer key: {DEFAULT_KEY_PATH}")
+    print(f"Approver tokens: {APPROVERS_PATH}")

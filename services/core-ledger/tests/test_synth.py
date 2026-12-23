@@ -4,7 +4,7 @@ from itertools import combinations
 import pytest
 
 from core_ledger.synth.generate import TO_USD, generate
-from core_ledger.synth.records import digits
+from core_ledger.text import digits
 
 LIMIT = 2_500_000
 

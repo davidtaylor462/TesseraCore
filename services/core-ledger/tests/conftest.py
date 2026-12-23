@@ -1,4 +1,5 @@
 import os
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,15 @@ def session(make_session):
 
 
 @pytest.fixture
+def owner_session(owner_url):
+    """For test setup that the app role is not allowed to do."""
+    make = session_factory(owner_url)
+    with make() as s:
+        yield s
+    make.kw["bind"].dispose()
+
+
+@pytest.fixture
 def books(session):
     """Two entities with accounts, committed. Returns their ids by name."""
     from core_ledger.models import Account, Entity
@@ -71,3 +81,31 @@ def books(session):
     ids = {name: a.id for name, a in accounts.items()} | {"us": us.id, "eu": eu.id}
     session.commit()
     return ids
+
+
+SMALL, MID, LARGE = 50_000, 500_000, 3_000_000
+
+
+@pytest.fixture
+def world(session):
+    """One entity, one vendor, three payable invoices: one per approval tier."""
+    from core_ledger import models
+
+    entity = models.Entity(name="US Co", base_currency="USD")
+    session.add(entity)
+    session.flush()
+    for code, kind in (("1000-USD", "asset"), ("2000-USD", "liability")):
+        session.add(models.Account(entity_id=entity.id, code=code, name=code, type=kind, currency="USD"))
+    session.add(models.Vendor(id="V1", name="Acme", email_domain="acme-corp.com", bank_account="ACCT-1", whitelisted=True))
+    session.flush()
+    for id, cents, month in (("INV-S", SMALL, 1), ("INV-M", MID, 4), ("INV-L", LARGE, 7)):
+        session.add(models.PurchaseOrder(id=f"PO{id}", entity_id=entity.id, vendor_id="V1", amount_cents=cents, currency="USD"))
+        session.flush()
+        session.add(models.Invoice(
+            id=id, entity_id=entity.id, kind="payable", number={"INV-S": "A-11", "INV-M": "A-22", "INV-L": "A-33"}[id],
+            vendor_id="V1", po_id=f"PO{id}", amount_cents=cents, currency="USD", issued_on=date(2026, month, 1),
+        ))
+    session.flush()
+    session.add(models.Document(id="DOC1", invoice_id="INV-M", sender="billing@acme-corp.com", body="Invoice A-22"))
+    session.commit()
+    return {"entity": entity.id}

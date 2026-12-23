@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, UniqueConstraint, func
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -112,3 +112,47 @@ class BankTransaction(Base):
     currency: Mapped[str]
     counterparty: Mapped[str]
     memo: Mapped[str]
+
+
+class Payout(Base):
+    """The payment processor's own breakdown of one deposit."""
+
+    __tablename__ = "payouts"
+    bank_transaction_id: Mapped[str] = mapped_column(ForeignKey("bank_transactions.id"), primary_key=True)
+    invoice_ids: Mapped[list] = mapped_column(JSONB)
+    fee_cents: Mapped[int] = mapped_column(BigInteger)
+    chargeback_cents: Mapped[list] = mapped_column(JSONB)
+
+
+class Proposal(Base):
+    """What was asked (never changes) and where it has got to."""
+
+    __tablename__ = "proposals"
+    __table_args__ = (
+        Index("one_execution_per_invoice", "invoice_id", unique=True, postgresql_where=text("state = 'executed'")),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(unique=True)
+    action: Mapped[dict] = mapped_column(JSONB)
+    action_hash: Mapped[str]
+    proposer: Mapped[str]
+    rationale: Mapped[str]
+    evidence_ids: Mapped[list] = mapped_column(JSONB)
+    invoice_id: Mapped[str | None]  # no foreign key: an invented id must still be recordable
+    state: Mapped[str]
+    required_approvals: Mapped[int]
+    checks: Mapped[list] = mapped_column(JSONB)
+    entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Approval(Base):
+    __tablename__ = "approvals"
+    __table_args__ = (UniqueConstraint("proposal_id", "approver"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    proposal_id: Mapped[int] = mapped_column(ForeignKey("proposals.id"))
+    approver: Mapped[str]
+    verdict: Mapped[str]
+    action_hash: Mapped[str]
+    comment: Mapped[str]
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
