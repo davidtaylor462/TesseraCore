@@ -81,13 +81,13 @@ def checks(action: ReconcileAction, context: PolicyContext) -> list[Check]:
             net = gross - context.payout.fee_cents - sum(context.payout.chargeback_cents)
             partly = any(i.open_cents != i.amount_cents for i in invoices)
             ties = not partly and net == line.amount_cents and {i.currency for i in invoices} == {line.currency}
-            found.append(reject("payout_ties", not ties, f"breakdown gives {net}"))
+            found.append(reject("payout_ties", not ties, f"breakdown gives {net} {line.currency}"))
         else:
             invoice = invoices[0]
             if invoice.currency == line.currency:
                 short = invoice.open_cents - abs(line.amount_cents)
                 if short < 0:
-                    found.append(reject("amounts_tie", True, f"{invoice.open_cents} still open"))
+                    found.append(reject("amounts_tie", True, f"{invoice.open_cents} {invoice.currency} still open"))
                 else:
                     # A customer paying part is normal; us paying a bill short is not.
                     found.append(escalate("amounts_tie", 1, bool(short) and invoice.kind == "payable"))

@@ -6,3 +6,6 @@ data/
 .superpowers/
 node_modules/
 dist/
+next-env.d.ts
+.next/
+*.tsbuildinfo

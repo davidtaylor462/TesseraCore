@@ -107,6 +107,35 @@ def _judge(session: Session, proposal: models.Proposal) -> tuple[Decision, Actio
     return decision, action, evidence, context
 
 
+def preview(session: Session, proposal: models.Proposal) -> dict | None:
+    """What the gate says about a pending proposal today, and what approving it would post. Changes nothing."""
+    if proposal.state != "pending":
+        return None
+    decision, action, _, context = _judge(session, proposal)
+    postings, settles = [], []
+    if decision.outcome != "rejected":
+        for line in _lines(session, action, context):
+            account = session.get(models.Account, line.account_id)
+            postings.append({"account": account.code, "name": account.name} | line.model_dump(exclude={"account_id"}))
+        if isinstance(action, ReconcileAction):
+            invoices = {i.id: i for i in context.invoices}
+            settles = [
+                (id, cents, invoices[id].open_cents - cents, invoices[id].currency)
+                for id, cents in reconcile.settlements(action, context)
+            ]
+        elif isinstance(action, PaymentAction):
+            settles = [(action.invoice_id, action.amount_cents, 0, action.currency)]
+    return {
+        "outcome": decision.outcome,
+        "required_approvals": decision.required_approvals,
+        "checks": [c.model_dump() for c in decision.checks],
+        "postings": postings,
+        "settles": [
+            dict(zip(("invoice_id", "amount_cents", "left_open_cents", "currency"), s)) for s in settles
+        ],
+    }
+
+
 def _describe(action: Action) -> str:
     if isinstance(action, PaymentAction):
         return f"Payment of {action.invoice_id}"

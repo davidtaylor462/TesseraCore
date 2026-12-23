@@ -233,6 +233,12 @@ def _sweep_limit(session: Session, action: Action) -> SweepLimit | None:
     return position and SweepLimit(currency=position.currency, sweepable_cents=position.sweepable_cents)
 
 
+def gate_flags(session: Session, action: Action, evidence_ids: list[str]) -> list[int]:
+    """The flags the gate counts against this action, for showing them to the person deciding."""
+    facts = _reconcile_facts(session, action) if isinstance(action, ReconcileAction) else {}
+    return _flags(session, action, evidence_ids, facts)
+
+
 def load_context(session: Session, action: Action, evidence_ids: list[str] = []) -> PolicyContext:
     bills = []
     if isinstance(action, PaymentAction):

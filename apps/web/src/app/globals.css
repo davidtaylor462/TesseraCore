@@ -1,0 +1,59 @@
+:root {
+  --paper: #fbfcfd; --ink: #12233d; --faint: #56667f; --rule: #c9d3df;
+  --passed: #1e6b47; --hold: #8a5a00; --refused: #a32020;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink);
+  font: 15px/1.5 "Avenir Next", "Segoe UI", system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: baseline; padding: .8rem 1.5rem;
+  border-bottom: 3px double var(--ink); }
+header nav { display: flex; gap: 1.2rem; flex: 1; }
+main { max-width: 68rem; padding: 1.5rem; }
+h1 { font-size: 1.9rem; font-weight: 600; margin: 0 0 1rem; letter-spacing: -.01em; }
+h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; }
+a { color: inherit; text-underline-offset: 3px; }
+:focus-visible { outline: 3px solid var(--hold); outline-offset: 2px; }
+table { border-collapse: collapse; width: 100%; margin: 1rem 0 1.5rem; font-variant-numeric: tabular-nums; }
+caption { text-align: left; font-weight: 600; font-size: 1.15rem; padding-bottom: .4rem; }
+th, td { text-align: left; vertical-align: top; padding: .45rem .8rem .45rem 0; border-bottom: 1px solid var(--rule); }
+thead th { color: var(--faint); font-weight: 500; border-bottom-color: var(--ink); }
+tbody th { font-weight: 500; }
+.num { text-align: right; }
+.result { width: 9rem; font-weight: 600; }
+tr.pass .result { color: var(--passed); }
+tr.escalate .result { color: var(--hold); }
+tr.reject .result { color: var(--refused); }
+.state.executed { color: var(--passed); }
+.state.rejected, .state.declined { color: var(--refused); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1.5rem; align-items: baseline; }
+dl > div { display: contents; }
+dt { color: var(--faint); }
+dd { margin: 0; }
+.big { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+.signatures { display: flex; flex-wrap: wrap; gap: 2.5rem; margin: 1.8rem 0 1rem; }
+.signature { display: flex; flex-direction: column; min-width: 14rem; color: var(--faint); font-size: .85rem; }
+.signature .name { border-bottom: 1px solid var(--ink); font: italic 1.7rem/1.4 "Snell Roundhand", cursive;
+  color: var(--ink); margin-bottom: .25rem; }
+.signature:not(.signed) .name { border-bottom-style: dashed; }
+.notice { padding: .6rem .9rem; border-left: 4px solid; }
+.good { border-color: var(--passed); }
+.bad { border-color: var(--refused); }
+.hold { border-color: var(--hold); }
+.outside { margin: 1rem 0; border: 1px dashed var(--faint); }
+.outside figcaption { padding: .3rem .8rem; border-bottom: 1px dashed var(--faint); color: var(--faint); }
+.outside blockquote { margin: 0; padding: .8rem; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: ui-monospace, Menlo, monospace; font-size: .9rem; }
+form label { display: block; margin-bottom: .3rem; }
+textarea, input[type="password"] { display: block; width: 100%; max-width: 32rem; padding: .5rem; font: inherit;
+  color: inherit; background: #fff; border: 1px solid var(--faint); border-radius: 2px; margin-bottom: .8rem; }
+button { font: inherit; font-weight: 600; padding: .5rem 1.3rem; background: var(--ink); color: var(--paper);
+  border: 1px solid var(--ink); border-radius: 2px; cursor: pointer; }
+button.quiet { background: transparent; color: var(--ink); }
+button:disabled { opacity: .5; cursor: wait; }
+.buttons { display: flex; gap: .8rem; }
+.narrow { max-width: 34rem; }
+@media (max-width: 44rem) {
+  table { display: block; overflow-x: auto; }
+  main, header { padding-inline: .8rem; }
+}

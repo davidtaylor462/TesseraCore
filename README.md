@@ -2,11 +2,12 @@
 
 Treasury, reconciliation and a deterministic financial control plane. Local demo: no real money or bank connections.
 
-Phases 1 to 3 are built: an immutable double-entry ledger, messy synthetic data, a deterministic policy gate, two MCP servers and four Claude agents. The agents have only been tested against a scripted stand-in; no live run has been made yet.
+All four phases are built: an immutable double-entry ledger, messy synthetic data, a deterministic policy gate, two MCP servers, four Claude agents and a web control room. The agents have only been tested against a scripted stand-in; no live run has been made yet.
 
 Needs Docker, [uv](https://docs.astral.sh/uv/), Node 20.19+ or 22.12+, and make.
 
 ```bash
+make demo    # everything below plus a filled queue, control room on http://127.0.0.1:3000
 make up      # start Postgres, migrate, seed, serve on http://127.0.0.1:8000 (docs at /docs)
 make test    # run the tests
 make reset   # delete the local database
@@ -14,6 +15,14 @@ curl -s localhost:8000/accounts/1/balance
 ```
 
 Postgres listens on host port 5439. The app connects as `tessera_app`, which cannot edit ledger rows or disable the protections; only migrations use the owner role. The API has no login (only approving needs a token), so keep it on 127.0.0.1.
+
+## Control room
+
+`make demo` shows cash per company and what is waiting for approval. To approve, sign in with your own token from `data/approvers.json` (`controller` or `cfo`); an item needing two people is finished by signing out and signing in as the other.
+
+The queue in the demo is filled by a plain script (`make queue`), marked `demo-script`. It is not Claude and raises no flags. It books bank lines as it goes, so run `make reset` before a real `make agents` run if you want the agents to start from untouched data.
+
+The web app renders on the server and is the only thing the browser talks to. It answers only as `127.0.0.1:3000` or `localhost:3000`. Your token is kept in an HttpOnly cookie until you sign out or close the browser.
 
 ## Propose, then approve
 

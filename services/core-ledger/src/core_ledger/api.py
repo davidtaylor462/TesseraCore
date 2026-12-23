@@ -89,6 +89,10 @@ def create_app(url: str, approvers: dict[str, str]) -> FastAPI:
     async def refused(_request: Request, error: workflow.WorkflowError):
         return JSONResponse({"detail": f"{type(error).__name__}: {error}"}, status_code=STATUS[type(error)])
 
+    @app.get("/me")
+    def me(name: str = Depends(approver)):
+        return {"name": name}
+
     @app.post("/proposals")
     def propose(data: ProposalIn, response: Response, session=Depends(get_session)):
         proposal, created = workflow.record_submission(session, data)
